@@ -1,0 +1,804 @@
+# ACAP showcase on the projects demo. For the VS Code extension "REST Client": click "Send Request" above a block.
+# Run the steps from the top. Step 0 resets the data; step 1 gets the token that every write needs.
+#
+# No server, user or password is stored here. Put them in a file named .env next to this one (never commit it):
+#   SAP_URL=https://your-host:port
+#   SAP_USER=your-user
+#   SAP_PASSWORD=your-password
+#
+# Features used from ABAP code are not requests, see guide.md: handlers, ZCL_ACAP_CLIENT (calling a service
+# in-process) and independent transactions (service connection).
+
+@host = {{$dotenv SAP_URL}}
+@base = {{host}}/sap/bc/http/sap/ZACAP_DEMO_HTTP
+@auth = Basic {{$dotenv SAP_USER}} {{$dotenv SAP_PASSWORD}}
+
+### 0. Reset the show data (deletes what is in the demo tables)
+GET {{base}}/projects-seed?sap-client=100
+Authorization: {{auth}}
+
+### 1. CSRF token (needed before the writes)
+# @name token
+GET {{base}}/projects/?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: Fetch
+
+### ---------- The service ----------
+
+### Service document
+GET {{base}}/projects/?sap-client=100
+Authorization: {{auth}}
+
+### The service describes itself (XML): labels, value help (Common.ValueList), side effects, limits
+GET {{base}}/projects/$metadata?sap-client=100
+Authorization: {{auth}}
+
+### The same as JSON
+GET {{base}}/projects/$metadata?sap-client=100&$format=json
+Authorization: {{auth}}
+
+### ---------- Read ----------
+
+### Projects: derived duration, status text, a virtual property (openTasks), sorted by budget
+GET {{base}}/projects/Projects?sap-client=100&$select=name,status,statusText,budget,durationDays,openTasks&$orderby=budget desc
+Authorization: {{auth}}
+
+### The same texts in German
+GET {{base}}/projects/Projects?sap-client=100&$select=name,statusText
+Authorization: {{auth}}
+Accept-Language: de
+
+### The texts behind them
+GET {{base}}/projects/StatusTexts?sap-client=100
+Authorization: {{auth}}
+
+### The status codes: a localized text with its translations
+GET {{base}}/projects/Statuses?$expand=texts&sap-client=100
+Authorization: {{auth}}
+Accept-Language: de
+
+### Fields of other entities: statusText and sponsor (null: the project has no details)
+GET {{base}}/projects/Projects?$select=name,statusText,sponsor&$filter=statusText eq 'New'&sap-client=100
+Authorization: {{auth}}
+
+### One row per task: a path over a to-many association (read only)
+GET {{base}}/projects/ProjectTasks?$filter=taskEffort gt 5&$orderby=taskEffort desc&sap-client=100
+Authorization: {{auth}}
+
+### The one child of a to-one composition
+GET {{base}}/projects/Projects('P1')/Details?sap-client=100
+Authorization: {{auth}}
+
+### An entity by its URL
+GET {{base}}/projects/$entity?$id=Projects('P1')&$select=name&sap-client=100
+Authorization: {{auth}}
+
+### Without and with all control information
+GET {{base}}/projects/Projects('P1')?$select=name&sap-client=100
+Authorization: {{auth}}
+Accept: application/json;odata.metadata=none
+
+###
+GET {{base}}/projects/Projects('P1')?$select=name&sap-client=100
+Authorization: {{auth}}
+Accept: application/json;odata.metadata=full
+
+### A project with its open tasks
+GET {{base}}/projects/Projects('P1')?sap-client=100&$select=name&$expand=Tasks($filter=done eq '';$select=title,effort)
+Authorization: {{auth}}
+
+### One property, and its raw value
+GET {{base}}/projects/Projects('P1')/name?sap-client=100
+Authorization: {{auth}}
+
+###
+GET {{base}}/projects/Projects('P1')/name/$value?sap-client=100
+Authorization: {{auth}}
+
+### Navigation in the path, and a count
+GET {{base}}/projects/Projects('P1')/Tasks?sap-client=100&$select=title,done
+Authorization: {{auth}}
+
+###
+GET {{base}}/projects/Tasks/$count?sap-client=100&$filter=done eq ''
+Authorization: {{auth}}
+
+### Paging: $top, $skip and the total
+GET {{base}}/projects/Tasks?sap-client=100&$select=title&$orderby=title&$top=3&$skip=3&$count=true
+Authorization: {{auth}}
+
+### Server-driven paging: follow @odata.nextLink
+GET {{base}}/projects/Tasks?sap-client=100&$select=title
+Authorization: {{auth}}
+Prefer: odata.maxpagesize=5
+
+### Filter functions, dates and lists
+GET {{base}}/projects/Projects?sap-client=100&$select=name,startDate&$filter=contains(tolower(name),'e') and year(startDate) ge 2026 and status in ('N','R')
+Authorization: {{auth}}
+
+### Filter on the project of a task
+GET {{base}}/projects/Tasks?sap-client=100&$select=title&$filter=Project/status eq 'N' and effort gt 3
+Authorization: {{auth}}
+
+### Projects that have a large task
+GET {{base}}/projects/Projects?sap-client=100&$filter=Tasks/any(t:t/effort gt 9)&$select=name
+Authorization: {{auth}}
+
+### A computed property, filtered and sorted
+GET {{base}}/projects/Tasks?sap-client=100&$compute=effort mul 8 as inHours&$select=title,inHours&$filter=inHours gt 40&$orderby=inHours desc
+Authorization: {{auth}}
+
+### Sorted by an expression and by the number of tasks
+GET {{base}}/projects/Projects?$select=name&$orderby=Tasks/$count desc,length(name)&sap-client=100
+Authorization: {{auth}}
+
+### A choice in the filter, and a parameter alias
+GET {{base}}/projects/Projects?$select=name,budget&$filter=case(budget gt @limit:'big',true:'small') eq 'big'&@limit=100000&sap-client=100
+Authorization: {{auth}}
+
+### Only one field of the tasks: a path in $select
+GET {{base}}/projects/Projects?$select=name,Tasks/title&$top=2&sap-client=100
+Authorization: {{auth}}
+
+### Expand with the number of tasks, or only their links
+GET {{base}}/projects/Projects?sap-client=100&$select=name&$expand=Tasks/$count
+Authorization: {{auth}}
+
+###
+GET {{base}}/projects/Projects('P1')?sap-client=100&$select=name&$expand=Tasks/$ref
+Authorization: {{auth}}
+
+### Search with a wildcard
+GET {{base}}/projects/Projects?$search=web*&$select=name&sap-client=100
+Authorization: {{auth}}
+
+### Search, and navigate from a task to its project
+GET {{base}}/projects/Tasks?sap-client=100&$search=plan&$select=title&$expand=Project($select=name)
+Authorization: {{auth}}
+
+### Effort per project, added up in the database
+GET {{base}}/projects/Tasks?sap-client=100&$apply=groupby((Project/name),aggregate(effort with sum as total))/orderby(total desc)
+Authorization: {{auth}}
+
+### The two projects with the most effort
+GET {{base}}/projects/Tasks?sap-client=100&$apply=groupby((projectId),aggregate(effort with sum as total))/topcount(2,total)
+Authorization: {{auth}}
+
+### Budget and days by status: the methods are declared (sum and average)
+GET {{base}}/projects/ProjectAnalysis?sap-client=100&$apply=groupby((status,statusText),aggregate(budget,durationDays))
+Authorization: {{auth}}
+
+### The same with the grand total and the number of projects, as an analytical table asks for it
+GET {{base}}/projects/ProjectAnalysis?sap-client=100&$apply=concat(aggregate(budget,durationDays,$count as projects),groupby((status,statusText),aggregate(budget,durationDays)))
+Authorization: {{auth}}
+
+### Fiori elements previews of all entities: open it in a browser
+GET {{base}}/preview?sap-client=100
+Authorization: {{auth}}
+
+### The manifest of one: the table type comes from the annotations of the entity
+GET {{base}}/preview/projects/ProjectAnalysis/manifest.json?sap-client=100
+Authorization: {{auth}}
+
+### Projects with their tasks as rows of their own: effort by status
+GET {{base}}/projects/Projects?$apply=join(Tasks as T,filter(effort gt 5))/groupby((status),aggregate(T/effort with sum as total))&sap-client=100
+Authorization: {{auth}}
+
+### The tasks of each project added up, inside $expand
+GET {{base}}/projects/Projects?$select=name&$expand=Tasks($apply=aggregate(effort with sum as total))&sap-client=100
+Authorization: {{auth}}
+
+### A CDS view entity, read only
+GET {{base}}/projects/ProjectEffort?sap-client=100
+Authorization: {{auth}}
+
+### A tree, all levels
+GET {{base}}/projects/Categories('ROOT')?sap-client=100&$expand=Children($levels=max)
+Authorization: {{auth}}
+
+### The tree as a tree table asks for it: two levels, and LAPTOP expanded by one more
+GET {{base}}/projects/Categories?sap-client=100&$apply=com.sap.vocabularies.Hierarchy.v1.TopLevels(HierarchyNodes=$root/Categories,HierarchyQualifier='CategoriesHierarchy',NodeProperty='categoryId',Levels=2,ExpandLevels=[{"NodeID":"HW","Levels":1},{"NodeID":"LAPTOP","Levels":1}])&$count=true
+Authorization: {{auth}}
+
+### Expand one node: its children
+GET {{base}}/projects/Categories?sap-client=100&$apply=descendants($root/Categories,CategoriesHierarchy,categoryId,filter(categoryId eq 'HW'),1)&$select=categoryId,name,DrillState
+Authorization: {{auth}}
+
+### Search in the tree: what is found, and all above it
+GET {{base}}/projects/Categories?sap-client=100&$apply=ancestors($root/Categories,CategoriesHierarchy,categoryId,search(inch),keep start)/com.sap.vocabularies.Hierarchy.v1.TopLevels(HierarchyNodes=$root/Categories,HierarchyQualifier='CategoriesHierarchy',NodeProperty='categoryId')
+Authorization: {{auth}}
+
+### Every node, children before their parents
+GET {{base}}/projects/Categories?sap-client=100&$apply=traverse($root/Categories,CategoriesHierarchy,categoryId,postorder)
+Authorization: {{auth}}
+
+### The same table read as another entity: memos and their tasks
+GET {{base}}/projects/Memos?sap-client=100&$expand=MemoTasks($select=title)
+Authorization: {{auth}}
+
+### Large numbers as strings, for clients that lose precision
+GET {{base}}/projects/Projects('P1')?sap-client=100&$select=name,budget
+Authorization: {{auth}}
+Accept: application/json;IEEE754Compatible=true
+
+### The switches of the request log
+GET {{base}}/projects/LogSwitches?sap-client=100
+Authorization: {{auth}}
+
+### A singleton: one entity, addressed by its name
+GET {{base}}/projects/FirstMemo?sap-client=100
+Authorization: {{auth}}
+
+### Rows per user (@restrict): only the projects you created
+GET {{base}}/projects/MyProjects?$count=true&sap-client=100
+Authorization: {{auth}}
+
+### Rows of a condition only, and calculated fields
+GET {{base}}/projects/OpenProjects?$select=name,budget,budgetWithReserve,size&$filter=size eq 'large'&sap-client=100
+Authorization: {{auth}}
+
+### Some fields of the table only: budget and status are not there
+GET {{base}}/projects/ProjectNames?sap-client=100
+Authorization: {{auth}}
+
+### A field that is left out is unknown: 400
+GET {{base}}/projects/ProjectNames?$filter=budget gt 1&sap-client=100
+Authorization: {{auth}}
+
+### ---------- Functions ----------
+
+### Bound to a project
+GET {{base}}/projects/Projects('P1')/OpenTasks()?sap-client=100
+Authorization: {{auth}}
+
+### With a parameter
+GET {{base}}/projects/Projects('P1')/DailyBudget(days=10)?sap-client=100
+Authorization: {{auth}}
+
+### Unbound
+GET {{base}}/projects/TotalBudget()?sap-client=100
+Authorization: {{auth}}
+
+### An action with a list of structures, and a structure as result
+POST {{base}}/projects/PlanEffort?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"tasks":[{"title":"Design","effort":2.5},{"title":"Build","effort":8}]}
+
+### ---------- Rules ----------
+
+### A write without a token is refused (403)
+POST {{base}}/projects/Projects?sap-client=100
+Authorization: {{auth}}
+Content-Type: application/json
+
+{"projectId":"P9"}
+
+### Required fields: one answer with all that is missing (400)
+POST {{base}}/projects/Projects?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"projectId":"P9"}
+
+### A rule over two fields (400)
+POST {{base}}/projects/Projects?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"projectId":"P9","name":"x","startDate":"2027-05-01","endDate":"2027-04-01"}
+
+### Create a project with its task in one request (201)
+POST {{base}}/projects/Projects?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"projectId":"P9","name":"Demo day","startDate":"2027-01-10","endDate":"2027-01-20","budget":5000,
+ "Tasks":[{"taskNo":"0001","title":"Prepare","effort":2}]}
+
+### Raise the budget: status goes to review, with a warning in the header sap-messages
+PATCH {{base}}/projects/Projects('P9')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+Content-Type: application/json
+
+{"budget":150000}
+
+### Action: approve it (send again to see the 409)
+POST {{base}}/projects/Projects('P9')/Approve?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"reason":"Within the yearly plan"}
+
+### Write the sponsor through the project: it is stored in ProjectDetails (step 0 restores it)
+PATCH {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{"sponsor":"Board"}
+
+### The field and the nested object together are refused (400)
+PATCH {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{"sponsor":"x","Details":{"costCenter":"y"}}
+
+### Delete it, tasks included
+DELETE {{base}}/projects/Projects('P9')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+
+### Change the singleton (step 0 restores it)
+PATCH {{base}}/projects/FirstMemo?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"body":"Changed through the singleton"}
+
+### A value below the limit of @assert.range (400)
+PATCH {{base}}/projects/Projects('P1')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+Content-Type: application/json
+
+{"budget":-1}
+
+### An entity with @readonly takes no writes (405)
+POST {{base}}/projects/ProjectEffort?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"projectId":"P1"}
+
+### A value that the enum does not list (400)
+POST {{base}}/projects/LogSwitches?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"scope":"USER","value":"DEMO","logLevel":"LOUD"}
+
+### ---------- ETags ----------
+
+### Read a project and keep its ETag
+# @name p2
+GET {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+
+### Unchanged since then: 304 (only for fields of the row itself: no statusText, sponsor, openTasks or $expand)
+GET {{base}}/projects/Projects('P2')?$select=name,budget&sap-client=100
+Authorization: {{auth}}
+If-None-Match: {{p2.response.headers.etag}}
+
+### A write without If-Match is refused (428)
+PATCH {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"name":"Invoice scanning"}
+
+### A stale ETag is refused (412)
+PATCH {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: W/"2000-01-01T00:00:00.0000000Z"
+Content-Type: application/json
+
+{"name":"Invoice scanning"}
+
+### The current ETag writes; ask for the changed row back
+PATCH {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: {{p2.response.headers.etag}}
+Prefer: return=representation
+Content-Type: application/json
+
+{"name":"Invoice scanning"}
+
+### A condition on the date: changed since then (412). The answer of a read carries Last-Modified
+GET {{base}}/projects/Projects('P2')?sap-client=100&$select=name
+Authorization: {{auth}}
+If-Unmodified-Since: Sat, 01 Jan 2000 00:00:00 GMT
+
+### ---------- More writes ----------
+
+### Create through navigation
+POST {{base}}/projects/Projects('P2')/Tasks?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"taskNo":"0092","title":"Added through the project","effort":1}
+
+### A UUID key: leave it out, ACAP makes it
+POST {{base}}/projects/Tags?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"tagText":"Showcase"}
+
+### The key comes from a number range: no ticketId in the body
+POST {{base}}/projects/Tickets?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"title":"Printer on floor 2 is out of toner"}
+
+### PUT on a memo that does not exist creates it (201); step 0 removes it again
+PUT {{base}}/projects/Memos('P5')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"body":"Made by PUT"}
+
+### $batch: a change set (all or nothing), then a read
+POST {{base}}/projects/$batch?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: multipart/mixed; boundary=batch1
+
+--batch1
+Content-Type: multipart/mixed; boundary=set1
+
+--set1
+Content-Type: application/http
+Content-ID: 1
+
+POST Categories HTTP/1.1
+Content-Type: application/json
+
+{"categoryId":"DEMO","name":"From a batch","parentId":"ROOT"}
+--set1--
+--batch1
+Content-Type: application/http
+
+GET Categories('DEMO') HTTP/1.1
+
+
+--batch1--
+
+### $batch in JSON: the second request reads what the first one wrote, the fourth is skipped with status 424, because the third fails
+POST {{base}}/projects/$batch?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Accept: application/json
+Content-Type: application/json
+
+{"requests":[
+  {"id":"1","atomicityGroup":"g","method":"PATCH","url":"Categories('DEMO')","headers":{"content-type":"application/json"},"body":{"name":"From JSON"}},
+  {"id":"2","dependsOn":["g"],"method":"GET","url":"Categories('DEMO')"},
+  {"id":"3","method":"GET","url":"Categories('NOPE')"},
+  {"id":"4","dependsOn":["3"],"method":"GET","url":"Categories"}]}
+
+### Replace the whole row: what is left out is emptied
+PUT {{base}}/projects/Categories('DEMO')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"name":"Replaced"}
+
+### Write one property
+PUT {{base}}/projects/Categories('DEMO')/name?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"value":"Renamed"}
+
+### A parent that does not exist (400)
+PATCH {{base}}/projects/Categories('DEMO')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"parentId":"NOPE"}
+
+### The link to the parent
+GET {{base}}/projects/Categories('DEMO')/Parent/$ref?sap-client=100
+Authorization: {{auth}}
+
+### Set another parent through the link
+PUT {{base}}/projects/Categories('DEMO')/Parent/$ref?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"@odata.id":"Categories('HW')"}
+
+### Change all categories of a condition
+PATCH {{base}}/projects/Categories/$filter(startswith(categoryId,'DEMO'))/$each?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Prefer: return=representation
+Content-Type: application/json
+
+{"name":"Changed together"}
+
+### Remove that category again
+DELETE {{base}}/projects/Categories('DEMO')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+
+### Set a reference
+PATCH {{base}}/projects/Categories('PHONE')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"Parent@odata.bind":"Categories('ROOT')"}
+
+### And set it back (the seed leaves categories alone)
+PATCH {{base}}/projects/Categories('PHONE')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"Parent@odata.bind":"Categories('HW')"}
+
+### Delta: create, change and delete tasks in one request (after the seed)
+PATCH {{base}}/projects/Tasks?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"@context":"#$delta","value":[{"projectId":"P1","taskNo":"0090","title":"new","effort":2},{"@id":"Tasks(projectId='P1',taskNo='0004')","title":"changed"},{"@removed":{"reason":"deleted"},"@id":"Tasks(projectId='P1',taskNo='0005')"}]}
+
+### Delta inside a PATCH: the tasks that are not named stay
+PATCH {{base}}/projects/Projects('P2')?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+Content-Type: application/json
+
+{"Tasks@delta":[{"taskNo":"0093","title":"Added by nested delta","effort":1}]}
+
+### ---------- Long URLs ----------
+
+### Query options in the body ($ is literal here)
+POST {{base}}/projects/Projects/$query?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"$filter":"budget gt 0","$select":"name,budget","$orderby":"budget desc","$top":3}
+
+### ---------- Files ----------
+
+### The files: links to their content instead of the content
+GET {{base}}/projects/Files?sap-client=100
+Authorization: {{auth}}
+
+### Download one
+GET {{base}}/projects/Files('F2')/content?sap-client=100
+Authorization: {{auth}}
+
+### Only a part of it (206)
+GET {{base}}/projects/Files('F2')/content?sap-client=100
+Authorization: {{auth}}
+Range: bytes=0-13
+
+### The same file as a media entity
+GET {{base}}/projects/Files('F2')/$value?sap-client=100
+Authorization: {{auth}}
+
+### Upload new content, then download it again
+PUT {{base}}/projects/Files('F1')/content?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+Content-Type: text/plain
+
+Uploaded during the showcase.
+
+### A type that is not accepted (415)
+PUT {{base}}/projects/Files('F1')/content?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+Content-Type: text/html
+
+<p>no</p>
+
+### Empty the content
+DELETE {{base}}/projects/Files('F1')/content?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+If-Match: *
+
+### ---------- Protection ----------
+
+### Tags may not be deleted: the authority class refuses (403)
+DELETE {{base}}/projects/Tags(11111111-1111-1111-1111-111111111111)?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+
+### ---------- OData 4.01 and 4.02 ----------
+
+### System options without "$"
+GET {{base}}/projects/Projects('P1')?sap-client=100&select=name
+Authorization: {{auth}}
+OData-MaxVersion: 4.02
+
+### The key as a path segment
+GET {{base}}/projects/Projects/P1?sap-client=100&$select=name
+Authorization: {{auth}}
+OData-MaxVersion: 4.02
+
+### Only the keys
+GET {{base}}/projects/Projects?sap-client=100&$select=$key
+Authorization: {{auth}}
+OData-MaxVersion: 4.02
+
+### The QUERY method
+QUERY {{base}}/projects/Projects?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: text/plain
+
+$select=name&$top=3
+
+### ---------- Background ----------
+
+### Run an action in the background (bgPF)
+# @name queued
+POST {{base}}/projects/Projects('P1')/Approve?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+Prefer: respond-async
+
+{"reason":"later"}
+
+### Its status URL: 202 while it waits, then 200 with the response of the action
+GET {{host}}{{queued.response.headers.location}}
+Authorization: {{auth}}
+
+### Remove the stored result
+DELETE {{host}}{{queued.response.headers.location}}
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+
+### ---- Drafts ----
+@drafts = {{base}}/draft-projects
+
+### A new draft: nothing is required yet
+POST {{drafts}}/Projects?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"projectId":"D1","startDate":"2027-01-01","endDate":"2027-01-11"}
+
+### A task: the draft handler gives it its number
+POST {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)/Tasks?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"title":"First task","effort":2}
+
+### Refused (400): the name is missing. The message stays with the draft
+POST {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)/DraftProjects.draftActivate?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{}
+
+### The messages, the days and the open tasks of the draft, and who has it
+GET {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?$select=durationDays,openTasks,DraftMessages&$expand=DraftAdministrativeData&sap-client=100
+Authorization: {{auth}}
+
+### The name
+PATCH {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{"name":"Made as a draft"}
+
+### Now it becomes an active project
+POST {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)/DraftProjects.draftActivate?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{}
+
+### Edit it: a draft beside the active project
+POST {{drafts}}/Projects(projectId='D1',IsActiveEntity=true)/DraftProjects.draftEdit?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"PreserveChanges":true}
+
+### The list of Fiori elements: own drafts, and active projects without one
+GET {{drafts}}/Projects?$filter=IsActiveEntity eq false or SiblingEntity/IsActiveEntity eq null&sap-client=100
+Authorization: {{auth}}
+
+### Discard the draft
+DELETE {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+### Delete the project
+DELETE {{drafts}}/Projects(projectId='D1',IsActiveEntity=true)?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+### A tree inside a draft: edit P1, whose steps are a tree
+POST {{drafts}}/Projects(projectId='P1',IsActiveEntity=true)/DraftProjects.draftEdit?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{}
+
+### A new step below a draft step
+POST {{drafts}}/Projects(projectId='P1',IsActiveEntity=false)/Steps?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"title":"New step","ParentStep@odata.bind":"../Steps(stepId=10000000-0000-0000-0000-000000000002,IsActiveEntity=false)"}
+
+### The tree as a tree table in the object page reads it
+GET {{drafts}}/Projects(projectId='P1',IsActiveEntity=false)/Steps?$apply=com.sap.vocabularies.Hierarchy.v1.TopLevels(HierarchyNodes=$root/Projects(projectId='P1',IsActiveEntity=false)/Steps,HierarchyQualifier='StepsHierarchy',NodeProperty='stepId')&$select=title,DistanceFromRoot,DrillState&sap-client=100
+Authorization: {{auth}}
+
+### Discard it: the steps of the active project are as before
+DELETE {{drafts}}/Projects(projectId='P1',IsActiveEntity=false)?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+### A late number: the draft gets a temporary key such as _7TP2BR9FX, the number comes with draftActivate
+# @name late
+POST {{drafts}}/Tickets?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"title":"Printer is out of paper"}
+
+### Save it: the answer has the number
+# @name saved
+POST {{drafts}}/Tickets(ticketId='{{late.response.body.$.ticketId}}',IsActiveEntity=false)/DraftProjects.draftActivate?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{}
