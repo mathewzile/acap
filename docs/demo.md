@@ -19,7 +19,7 @@ HTTP service `ZACAP_DEMO_HTTP` (handler `ZCL_ACAP_DEMO_HTTP`, routes `ZCL_ACAP_D
 
 | Entity | Table entity | Shows |
 | --- | --- | --- |
-| `Projects` | `ZR_ACAPDemoProject` | `@mandatory`, `@Core.Immutable`, `@readonly`, `@assert.range`, managed fields, ETag, `@UI` annotations, `@Common.SemanticKey`, side effects, a virtual property (`openTasks`), fields of other entities (`statusText`, `sponsor`) |
+| `Projects` | `ZR_ACAPDemoProject` | `@mandatory`, `@Core.Immutable`, `@readonly`, `@assert.range`, `@assert` (the budget against the tasks), managed fields, ETag, `@UI` annotations, `@Common.SemanticKey`, side effects, a virtual property (`openTasks`), fields of other entities (`statusText`, `sponsor`) |
 | `Tasks` | `ZR_ACAPDemoTask` | Composition of `Projects`, and an association back to it |
 | `ProjectDetails` | `ZR_ACAPDemoProjectDetail` | To-one composition. `sponsor` is written through `Projects`. P3 and P5 have no details, so `null` |
 | `ProjectTasks` | as `Projects` | A path over a to-many association: one row for each task, read only |

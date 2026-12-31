@@ -112,6 +112,7 @@ An annotation inside a comment (`// @readonly`) is refused (`Write annotations w
 | `@assert.range: [min, max]` | Smallest and largest value of a number, date (`'2026-12-31'`) or time stamp (`'2026-12-31T23:59:59Z'`). `_` leaves a side open, `(0)` excludes the value itself. 400 otherwise |
 | `@assert.range enum { New = 'N'; Approved = 'A' }` | The values a client may write; listed in `$metadata`. Without `@assert.range` the `enum` is not checked and not listed |
 | `@assert.format: 'regex'` | The whole text must match the regular expression (PCRE). 400 otherwise |
+| `@assert: (case when ... then 'message' end)` | A rule over several fields, also of other entities (section Checks of values). 400 with the message |
 | `@assert.target` | Right of a to-one association: the entity it points at must exist (section Checks of values) |
 | `@cds.on.insert: $now` or `$user` | ACAP fills the field on create |
 | `@cds.on.update: $now` or `$user` | ACAP fills it on every change. Needs `@cds.on.insert` with the same value beside it |
@@ -265,7 +266,35 @@ entity Projects as projection on ZR_ACAPDemoProject
 | `@assert.target`, right of a to-one association | 400 `Value doesn't exist` when the link fields name no row. An empty link passes |
 | `@assert.unique.<name>: [ fields ]`, above the entity | 409 `UNIQUE_CONSTRAINT_VIOLATION` when another row has the same values |
 
-Each of the first four takes a message of your own, as `.message` beside it or as `{ $value: ..., message: '...' }`.
+Each of these, but for `@assert.unique`, takes a message of your own, as `.message` beside it or as `{ $value: ..., message: '...' }`.
+
+**Rules over several fields** are written as a condition with a message, as in CAP:
+
+```
+entity Projects as projection on ZR_ACAPDemoProject
+  key projectId
+  endDate  @assert: (case when endDate < startDate then 'The end is before the start' end)
+  budget   @assert: (case
+                       when budget is null then 'Enter a budget'
+                       when budget < 1000 and exists Tasks[effort > 100] then 'Too low for the large tasks'
+                     end)
+```
+
+The first condition that is true gives the message; when none is, the value is fine. The answer is 400 with the code `ASSERTION_FAILED`, the message, and the field as `target`. Several errors are all listed in `details`. The annotation begins in the line of the field and goes on in the next lines while its bracket is open.
+
+| In a condition | Example |
+| --- | --- |
+| Fields of the entity, also those the request did not send | `endDate < startDate` |
+| Fields over to-one associations | `Status.text = 'Closed'` |
+| Is there a child? With a condition in `[ ]`, over several steps | `exists Tasks`, `not exists Tasks[effort > 100]`, `exists Items.Notes[noteText like 'stop%']` |
+| User and time | `customer = $user`, `endDate < date($now)` |
+| The functions of calculated fields; texts put together in the message | `then 'Too low for ' \|\| name` |
+
+- **When:** after the write and the handlers, before the commit. So a check sees what handlers have set and everything else the request has written. If one fails, nothing of the request is saved.
+- **Which rows:** every row that the request creates or changes, children included, with all their checks. A project is not checked again when only one of its tasks is written with a request of its own; write such a rule at the task, or send the tasks with the project.
+- **Empty values:** `is null` is also true for an empty text and for 0, as for `@mandatory`. An empty date is before and after nothing: `endDate < startDate` is not true while one of them is empty.
+- **Not possible** on virtual, calculated and stream fields, nor on fields of other entities.
+- **Cost:** one `SELECT` for each entity with checks and up to 500 rows: a few milliseconds for one row, 50 to 100 ms for 500. Requests of `/$each` are checked one by one.
 
 ### Differences from CAP
 
@@ -524,7 +553,7 @@ Who has which draft since when is in `ZACAP_DRAFT_ADM`, one table for all servic
 - `IsActiveEntity` belongs to the key; left out it is `true`. A list holds the active entities and your own drafts.
 - **Who:** only the user who made a draft sees and changes it. Others see `HasDraftEntity` and `DraftAdministrativeData/InProcessByUser`; every request to the draft itself is refused (404 to read it, 403 `DRAFT_LOCKED_BY_ANOTHER_USER` to change, save or discard it). 15 minutes after the last change another user can replace it (`draftEdit` without `PreserveChanges`): the old draft is deleted and a new one starts from the active entity. Drafts without a change for 30 days are removed when the next draft of that entity is made.
 - **While there is a draft** the active entity cannot be changed (409) or deleted (403) directly.
-- **Checks:** a draft may be incomplete. A value against `@mandatory`, `@assert.range` or `@assert.format` is stored and becomes a message in `DraftMessages`; `draftActivate` refuses it. A value that does not fit the type is 400 at once. When `draftActivate` is refused, by a check or by your handler, the messages stay with the draft; user interfaces show them at the field.
+- **Checks:** a draft may be incomplete. A value against `@mandatory`, `@assert.range` or `@assert.format` is stored and becomes a message in `DraftMessages`; `draftActivate` refuses it. A value that does not fit the type is 400 at once. When `draftActivate` is refused, by a check or by your handler, the messages stay with the draft; user interfaces show them at the field. The messages of `@assert` come and go with each change of the draft, also those of a parent whose children were changed; for a new draft they begin with the fields that were sent.
 
 **Handlers.** The handlers of `Orders` run as before, when the draft becomes active: they validate and compute. For the draft itself register for `Orders.drafts`. Entity names and event names are those of CAP; `data` and `old` are rows of the table entity:
 
@@ -888,7 +917,6 @@ Table entity `ZR_ACAPLogConfig`: `scope` USER or ENDPOINT, `value` the user name
 | `cl_osql_test_environment` on table entities | "Entity not found" on the test system | `ZCL_ACAP_MOCK` inserts into the real tables and `discard( )` rolls back. Roadmap: switch to the test double when SAP supports it |
 | Decimal and timestamp host variables in a dynamic key | Not accepted in the dynamic WHERE | A character literal; ABAP SQL converts it for the column |
 | Table entities as draft tables | Released by SAP, not on the test system | DDIC tables (section 2, Drafts); roadmap |
-| `MERGE INTO` in ABAP SQL | ABAP Cloud 2602, not on the test system | `INSERT ... FROM ( SELECT ... )` and set-based `DELETE`; roadmap |
 
 ## 8. Open decisions
 

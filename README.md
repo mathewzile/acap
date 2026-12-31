@@ -82,6 +82,7 @@ The demo in `ZACAP_DEMO` is optional and not meant for production: any user can 
 - [Feature matrix](docs/feature-matrix.md): what is supported of OData, and the limits
 - [Demo](docs/demo.md) and its [requests](docs/showcase.http)
 - [Roadmap](docs/roadmap.md)
+- [Versions](docs/versions.md) of ABAP, CAP and OData it is based on
 - [Design](docs/design.md), for contributors
 
 ## License
