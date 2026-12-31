@@ -465,7 +465,8 @@ CLASS zcl_acap_draft_model IMPLEMENTATION.
       entity-insertable = abap_true.
       entity-updatable = abap_true.
       entity-deletable = abap_true.
-      CLEAR: entity-auth, entity-auth_ids, entity-restrictions, entity-required, entity-immutable, entity-view, entity-uniques.
+      CLEAR: entity-auth, entity-auth_ids, entity-restrictions, entity-required, entity-immutable, entity-view, entity-uniques,
+             entity-asserts.
       LOOP AT entity-associations ASSIGNING FIELD-SYMBOL(<association>).
         CLEAR <association>-checked.
       ENDLOOP.

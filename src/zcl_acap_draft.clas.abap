@@ -138,6 +138,26 @@ CLASS zcl_acap_draft DEFINITION
     DATA activator TYPE REF TO zcl_acap_write.
     DATA user TYPE zacap_draft_adm-created_by.
 
+    TYPES:
+      "! A field that a request sent, by the path of its entity; name in small letters
+      BEGIN OF ty_sent,
+        prefix TYPE string,
+        name   TYPE string,
+      END OF ty_sent,
+      ty_sents TYPE STANDARD TABLE OF ty_sent WITH EMPTY KEY.
+    "! Whether an entity of the tree with this root has an @assert
+    METHODS has_asserts
+      IMPORTING root          TYPE string
+      RETURNING VALUE(result) TYPE abap_bool.
+    "! The messages of @assert for the whole draft, since a change of a child can make its parent wrong. A message is new
+    "! only when the request sent a field that the check looks at, or the check looks at other entities
+    METHODS judge
+      IMPORTING uuid  TYPE zacap_draft_adm-draftuuid
+                root  TYPE string
+                sent  TYPE ty_sents OPTIONAL
+      CHANGING  notes TYPE ty_notes
+      RAISING   zcx_axp_http_error.
+
     METHODS edit
       IMPORTING entity        TYPE zif_acap_model=>ty_entity
                 keys          TYPE zif_acap_url=>ty_keys
@@ -549,18 +569,85 @@ CLASS zcl_acap_draft IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD has_asserts.
+    LOOP AT active-entities INTO DATA(entity) WHERE asserts IS NOT INITIAL.
+      IF service-entities[ name = entity-name ]-draft-root = root.
+        result = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD judge.
+    DATA(before) = notes.
+    DELETE notes WHERE code = zcl_acap_assert=>code.
+    " an association that leads back to the parent of a composition leads to its draft here
+    DATA(tree) = drafts.
+    LOOP AT tree-entities ASSIGNING FIELD-SYMBOL(<child>).
+      LOOP AT <child>-associations ASSIGNING FIELD-SYMBOL(<up>) WHERE owned = abap_false.
+        READ TABLE drafts-entities INTO DATA(parent) WITH KEY name = <up>-target && zcl_acap_draft_model=>suffix.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        LOOP AT parent-compositions INTO DATA(down) WHERE target = <child>-name.
+          DATA(same) = xsdbool( lines( down-links ) = lines( <up>-links ) + 1 ).
+          LOOP AT <up>-links INTO DATA(link).
+            IF NOT line_exists( down-links[ parent_field = link-child_field child_field = link-parent_field ] ).
+              same = abap_false.
+            ENDIF.
+          ENDLOOP.
+          IF same = abap_true.
+            <up>-target = parent-name.
+            APPEND VALUE #( parent_field = zcl_acap_draft_model=>uuid child_field = zcl_acap_draft_model=>uuid ) TO <up>-links.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+      ENDLOOP.
+    ENDLOOP.
+
+    LOOP AT active-entities INTO DATA(own) WHERE asserts IS NOT INITIAL.
+      IF service-entities[ name = own-name ]-draft-root <> root.
+        CONTINUE.
+      ENDIF.
+      DATA(draft) = tree-entities[ name = own-name && zcl_acap_draft_model=>suffix ].
+      draft-asserts = own-asserts.
+      LOOP AT zcl_acap_assert=>failures( service = tree entity = draft
+                                     where   = |{ zcl_acap_draft_model=>uuid } = '{ uuid }'| ) INTO DATA(finding).
+        DATA(prefix) = path_of( entity = own-name row = finding-row ).
+        DATA(shown) = xsdbool( finding-reaches = abap_true
+                               OR line_exists( before[ prefix = prefix code = zcl_acap_assert=>code target = finding-target ] ) ).
+        LOOP AT sent INTO DATA(one) WHERE prefix = prefix.
+          IF line_exists( finding-fields[ table_line = one-name ] ).
+            shown = abap_true.
+          ENDIF.
+        ENDLOOP.
+        IF shown = abap_true.
+          APPEND VALUE #( prefix = prefix code = zcl_acap_assert=>code message = finding-message target = finding-target ) TO notes.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+  ENDMETHOD.
+
+
   METHOD verify.
     SELECT SINGLE messages FROM zacap_draft_adm WHERE draftuuid = @uuid INTO @DATA(text).
     DATA(notes) = to_notes( text ).
     DATA(before) = notes.
     DATA(own) = active-entities[ name = entity-name ].
     DATA(path) = path_of( entity = entity-name row = row ).
+    DATA sent TYPE ty_sents.
     LOOP AT names INTO DATA(name).
       READ TABLE own-fields INTO DATA(field) WITH KEY prop = name.
       IF sy-subrc <> 0.
         CONTINUE.
       ENDIF.
-      DELETE notes WHERE prefix = path AND target = name.
+      " an expression may name a field by its column or by its property
+      sent = VALUE #( BASE sent
+                      ( prefix = path name = field-name )
+                      ( prefix = path name = to_lower( field-prop ) )
+                      ( prefix = |{ path }/{ field-via }| name = to_lower( field-via_prop ) ) ).
+      DELETE notes WHERE prefix = path AND target = name AND code <> zcl_acap_assert=>code.
       DATA(problem) = ``.
       IF field-via IS INITIAL.
         problem = problem_of( entity = own field = field row = row ).
@@ -579,6 +666,9 @@ CLASS zcl_acap_draft IMPLEMENTATION.
         APPEND VALUE #( prefix = path code = `BAD_REQUEST` message = problem target = name ) TO notes.
       ENDIF.
     ENDLOOP.
+    IF has_asserts( entity-draft-root ) = abap_true.
+      judge( EXPORTING uuid = uuid root = entity-draft-root sent = sent CHANGING notes = notes ).
+    ENDIF.
     IF notes <> before.
       text = to_text( notes ).
       UPDATE zacap_draft_adm SET messages = @text WHERE draftuuid = @uuid.
@@ -593,7 +683,8 @@ CLASS zcl_acap_draft IMPLEMENTATION.
     ENDIF.
     SELECT SINGLE messages FROM zacap_draft_adm WHERE draftuuid = @uuid INTO @DATA(text).
     DATA(notes) = to_notes( text ).
-    IF notes IS INITIAL.
+    DATA(judged) = has_asserts( entity-draft-root ).
+    IF notes IS INITIAL AND judged = abap_false.
       RETURN.
     ENDIF.
     " the step of the path that names the entity, and everything below it
@@ -605,6 +696,9 @@ CLASS zcl_acap_draft IMPLEMENTATION.
         APPEND note TO kept.
       ENDIF.
     ENDLOOP.
+    IF judged = abap_true.
+      judge( EXPORTING uuid = uuid root = entity-draft-root CHANGING notes = kept ).
+    ENDIF.
     text = to_text( kept ).
     UPDATE zacap_draft_adm SET messages = @text WHERE draftuuid = @uuid.
   ENDMETHOD.
@@ -1137,6 +1231,18 @@ CLASS zcl_acap_draft IMPLEMENTATION.
         pending = VALUE #( uuid = uuid text = to_text( notes ) ).
         RAISE EXCEPTION as_error( notes = notes root = root_path status = error->status ).
     ENDTRY.
+    LOOP AT activator->failed_asserts( ) INTO DATA(finding).
+      DATA(checked) = active-entities[ name = finding-entity ].
+      DATA(found_at) = finding-entity && zcl_acap_query=>key_text( entity = checked keys = activator->keys_of( entity = checked row = finding-row ) ).
+      APPEND VALUE #( prefix  = VALUE #( places[ name = found_at ]-path DEFAULT root_path )
+                      code    = zcl_acap_assert=>code
+                      message = finding-message
+                      target  = finding-target ) TO notes.
+    ENDLOOP.
+    IF notes IS NOT INITIAL.
+      pending = VALUE #( uuid = uuid text = to_text( notes ) ).
+      RAISE EXCEPTION as_error( notes = notes root = root_path ).
+    ENDIF.
     remove( root = entity-name uuid = uuid ).
     fire( phase = zif_acap_handler=>phase-after event = zif_acap_handler=>event-save entity = draft row = with_numbers( seen ) ).
     result-keys = zcl_acap_draft_model=>flagged( entity = entity keys = result-keys active = abap_true ).

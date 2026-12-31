@@ -12,6 +12,9 @@ CLASS zcl_acap_cql DEFINITION
         text  TYPE string,
         "! Project/status for zp1, and so on
         paths TYPE string_table,
+        "! Of an assertion: what the words zx1, zx2, ... stand for, and the fields without a path, in small letters
+        existences TYPE zif_acap_model=>ty_existences,
+        fields     TYPE string_table,
       END OF ty_result.
 
     "! What a literal text stands for that the user name replaces when the statement is written
@@ -29,10 +32,24 @@ CLASS zcl_acap_cql DEFINITION
       RETURNING VALUE(result) TYPE ty_result
       RAISING   zcx_acap_declaration.
 
+    "! The value of @assert: case when endDate < startDate then 'message' end. Its conditions may contain
+    "! exists Tasks[effort > 100]
+    CLASS-METHODS assertion
+      IMPORTING tokens        TYPE zcl_acap_annotation=>ty_tokens
+      RETURNING VALUE(result) TYPE ty_result
+      RAISING   zcx_acap_declaration.
+
   PRIVATE SECTION.
     DATA tokens TYPE zcl_acap_annotation=>ty_tokens.
     DATA position TYPE i VALUE 1.
     DATA paths TYPE string_table.
+    DATA fields TYPE string_table.
+    "! exists is possible here
+    DATA asserting TYPE abap_bool.
+    DATA existences TYPE zif_acap_model=>ty_existences.
+
+    "! exists Tasks[...] behind the word exists: the word that stands for it
+    METHODS existence RETURNING VALUE(result) TYPE string RAISING zcx_acap_declaration.
 
     METHODS constructor
       IMPORTING tokens TYPE zcl_acap_annotation=>ty_tokens.
@@ -93,6 +110,59 @@ CLASS zcl_acap_cql IMPLEMENTATION.
     result-text = reader->or_part( ).
     reader->at_end( ).
     result-paths = reader->paths.
+  ENDMETHOD.
+
+
+  METHOD assertion.
+    DATA(reader) = NEW zcl_acap_cql( tokens ).
+    reader->asserting = abap_true.
+    IF reader->is( `case` ) = abap_false.
+      reader->fail( `Write: @assert: (case when <condition> then '<message>' end)` ).
+    ENDIF.
+    result-text = reader->case_value( ).
+    reader->at_end( ).
+    result-paths = reader->paths.
+    result-existences = reader->existences.
+    result-fields = reader->fields.
+  ENDMETHOD.
+
+
+  METHOD existence.
+    DATA(path) = peek( ).
+    IF NOT matches( val = path pcre = `[A-Za-z_]\w*(\.[A-Za-z_]\w*)*` ).
+      fail( `Write: exists <Association>[<condition>]` ).
+    ENDIF.
+    position = position + 1.
+    DATA(inner) = NEW zcl_acap_cql( VALUE #( ) ).
+    inner->asserting = abap_true.
+    inner->existences = existences.
+    DATA(text) = ``.
+    IF take( `[` ) = abap_true.
+      DATA(depth) = 1.
+      WHILE position <= lines( tokens ).
+        DATA(token) = tokens[ position ].
+        position = position + 1.
+        depth = depth + SWITCH i( token-text WHEN `[` THEN 1 WHEN `]` THEN -1 ).
+        IF depth = 0.
+          EXIT.
+        ENDIF.
+        APPEND token TO inner->tokens.
+      ENDWHILE.
+      text = inner->or_part( ).
+      inner->at_end( ).
+    ELSEIF take( `[]` ) = abap_true.
+      fail( |exists { path }[]: write a condition between the brackets, or leave them out| ).
+    ENDIF.
+    existences = inner->existences.
+    DATA(uses) = inner->paths.
+    " exists Tasks.Files[...]: there is a task for which exists Files[...]
+    SPLIT path AT `.` INTO TABLE DATA(steps).
+    DO lines( steps ) TIMES.
+      result = |zx{ lines( existences ) + 1 }|.
+      APPEND VALUE #( name = result path = steps[ lines( steps ) + 1 - sy-index ] text = text uses = uses ) TO existences.
+      text = result.
+      CLEAR uses.
+    ENDDO.
   ENDMETHOD.
 
 
@@ -174,7 +244,7 @@ CLASS zcl_acap_cql IMPLEMENTATION.
         depth = depth + 1000.
       ELSEIF word = `end`.
         depth = depth - 1000.
-      ELSEIF depth < 1000 AND matches( val = word pcre = `=|<|>|<=|>=|<>|!=|and|or|not|like|in|is|between` ).
+      ELSEIF depth < 1000 AND matches( val = word pcre = `=|<|>|<=|>=|<>|!=|and|or|not|like|in|is|between|exists` ).
         result = abap_true.
         RETURN.
       ENDIF.
@@ -185,6 +255,10 @@ CLASS zcl_acap_cql IMPLEMENTATION.
   METHOD predicate.
     IF take( `not` ) = abap_true.
       result = |not ( { predicate( ) } )|.
+      RETURN.
+    ENDIF.
+    IF asserting = abap_true AND take( `exists` ) = abap_true.
+      result = existence( ).
       RETURN.
     ENDIF.
     IF is( `exists` ) = abap_true.
@@ -336,6 +410,9 @@ CLASS zcl_acap_cql IMPLEMENTATION.
       result = function( word ).
     ELSEIF matches( val = word pcre = `[a-z_]\w*` ).
       result = word.
+      IF NOT line_exists( fields[ table_line = word ] ).
+        APPEND word TO fields.
+      ENDIF.
     ELSEIF matches( val = word pcre = `[a-z_]\w*(\.[a-z_]\w*)+` ).
       DATA(path) = replace( val = token sub = `.` with = `/` occ = 0 ).
       READ TABLE paths TRANSPORTING NO FIELDS WITH KEY table_line = path.

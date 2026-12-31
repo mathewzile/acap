@@ -61,6 +61,12 @@ CLASS zcl_acap_parser DEFINITION
     CLASS-METHODS is_expression
       IMPORTING words         TYPE string_table
       RETURNING VALUE(result) TYPE abap_bool.
+    "! @assert: (case when <condition> then '<message>' end)
+    CLASS-METHODS assertion
+      IMPORTING group         TYPE zcl_acap_annotation=>ty_group
+                field         TYPE string
+      RETURNING VALUE(result) TYPE zif_acap_model=>ty_assert
+      RAISING   zcx_acap_declaration.
     "! <expression> as <name> [: <Type>[(<length>[,<decimals>])]]
     CLASS-METHODS calculation
       IMPORTING tokens        TYPE zcl_acap_annotation=>ty_tokens
@@ -253,6 +259,26 @@ CLASS zcl_acap_parser IMPLEMENTATION.
                       AND NOT matches( val  = text
                                        pcre = `(?i)(key\s)?[a-z_]\w*(\.[a-z_]\w*)*(\sas\s[a-z_]\w*)?` )
                       AND matches( val = text pcre = `(?i).*\sas\s[a-z_]\w*(\s:\s\w+(\s\(\s\d+(\s,\s\d+)?\s\))?)?` ) ).
+  ENDMETHOD.
+
+
+  METHOD assertion.
+    IF lines( group-values ) <> 1 OR group-values[ 1 ]-path IS NOT INITIAL
+        OR group-values[ 1 ]-kind <> zcl_acap_annotation=>kind-expression.
+      fail( message = `Write once: @assert: (case when <condition> then '<message>' end)` line = group-line ).
+    ENDIF.
+    TRY.
+        DATA(words) = NEW zcl_acap_annotation( VALUE #( ( group-values[ 1 ]-text ) ) )->statements( ).
+        DATA(expression) = zcl_acap_cql=>assertion( VALUE #( words[ 1 ] OPTIONAL ) ).
+      CATCH zcx_acap_declaration INTO DATA(error).
+        fail( message = |@assert of { field }: { error->message }| line = group-line ).
+    ENDTRY.
+    result = VALUE #( field      = field
+                      text       = expression-text
+                      uses       = expression-paths
+                      existences = expression-existences
+                      fields     = expression-fields
+                      line       = group-line ).
   ENDMETHOD.
 
 
@@ -1128,6 +1154,8 @@ CLASS zcl_acap_parser IMPLEMENTATION.
           entity-number_field = field.
           entity-number_object = object.
           entity-number_interval = interval.
+        WHEN `@assert`.
+          APPEND assertion( group = group field = field ) TO entity-asserts.
         WHEN `@assert.target`.
           fail( message = `Write @assert.target behind an association` line = group-line ).
         WHEN `@numberrange.late`.
