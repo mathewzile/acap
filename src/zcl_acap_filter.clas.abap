@@ -1086,7 +1086,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
       ELSE -1 ).
     IF wanted < 0.
       " known gap: time, fractionalseconds, totalseconds, totaloffsetminutes and case are not built;
-      " ES6 rejects LIKE_REGEXPR (matchesPattern) in dynamic SQL
+      " LIKE_REGEXPR (matchesPattern) is rejected in dynamic SQL
       RAISE EXCEPTION unsupported( |Function { name } is not implemented| ).
     ENDIF.
     IF lines( args ) <> wanted OR ( name = `cast` AND type_name IS INITIAL ).
@@ -1215,7 +1215,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
           RAISE EXCEPTION bad( |{ name } needs a number| ).
         ENDIF.
         result-field-edm = COND #( WHEN kind = `F` THEN `Edm.Double` ELSE `Edm.Decimal` ).
-        " ES6 rejects ROUND in dynamic SQL, and a cast cuts off: halves away from zero, as OData does
+        " ROUND is rejected in dynamic SQL, and a cast cuts off: halves away from zero, as OData does
         DATA(number) = sql_of( first ).
         IF kind = `F`.
           " floor and ceil take no floating point number; beyond 17 digits the request fails
@@ -1656,7 +1656,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
           RAISE EXCEPTION parser->unsupported( `This expression is not implemented in $compute` ).
         ENDIF.
         item-sql = parser->sql_of( value ).
-        " date( ) gives the number yyyymmdd. ES6 casts no number to a date: count from a fixed day instead
+        " date( ) gives the number yyyymmdd. A number cannot be cast to a date: count from a fixed day instead
         IF item-edm = `Edm.Date` AND value-kind = 'E'.
           item-sql = |add_days( add_months( cast( '20000101' as dats ), ( div( { item-sql }, 10000 ) - 2000 ) * 12 |
                   && |+ div( mod( { item-sql }, 10000 ), 100 ) - 1 ), mod( { item-sql }, 100 ) - 1 )|.
