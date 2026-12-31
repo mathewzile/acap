@@ -29,6 +29,35 @@ Also included: drafts, value helps, `@UI` annotations with a Fiori elements prev
 
 **As in CAP, a service is open unless you restrict it:** without `@requires`, `@restrict` or `@auth`, every user who can call the HTTP service can read and change its data.
 
+## How it fits together
+
+```mermaid
+flowchart TB
+    client["Client: Fiori app, REST client"]
+    client -->|"HTTP"| http
+
+    subgraph axp["HTTP service (runs on AXP)"]
+        http["HTTP service<br/>and its handler class"] --> routes["Routes class<br/>middleware and paths"]
+    end
+
+    routes -->|"/shop"| shop["Shop service<br/>declaration"]
+    routes -->|"/projects"| projects["Projects service<br/>declaration"]
+
+    shop --> engine
+    projects --> engine
+
+    subgraph acap["ACAP"]
+        engine["Generic OData engine<br/>checks, authorization, reads and writes"]
+    end
+
+    engine <-->|"before, on, after"| handlers["Your handlers<br/>optional, registered by a service"]
+    engine <-->|"ABAP SQL"| tables[("CDS table entities")]
+```
+
+- One HTTP service can hold one or several ACAP services, each at its own path.
+- A **service** is a class with the declaration. It inherits everything else from `ZCL_ACAP_SERVICE`.
+- A **handler** is a class with your own logic. The service registers it for an entity, an action or a function. `before` checks or changes the input, `on` replaces the standard logic, `after` works with the result.
+
 ## Requirements
 
 - ABAP for Cloud Development with CDS table entities; only released SAP APIs are used
@@ -53,6 +82,7 @@ The demo in `ZACAP_DEMO` is optional and not meant for production: any user can 
 - [Feature matrix](docs/feature-matrix.md): what is supported of OData, and the limits
 - [Demo](docs/demo.md) and its [requests](docs/showcase.http)
 - [Roadmap](docs/roadmap.md)
+- [Versions](docs/versions.md) of ABAP, CAP and OData it is based on
 - [Design](docs/design.md), for contributors
 
 ## License

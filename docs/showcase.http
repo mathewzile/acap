@@ -292,6 +292,15 @@ Content-Type: application/json
 
 {"projectId":"P9","name":"x","startDate":"2027-05-01","endDate":"2027-04-01"}
 
+### @assert: the budget against the tasks (400). Nothing is saved
+POST {{base}}/projects/Projects?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+
+{"projectId":"P9","name":"x","startDate":"2027-05-01","endDate":"2027-06-01","budget":500,
+ "Tasks":[{"taskNo":"0001","title":"Too long","effort":120}]}
+
 ### Create a project with its task in one request (201)
 POST {{base}}/projects/Projects?sap-client=100
 Authorization: {{auth}}
@@ -709,18 +718,27 @@ If-Match: *
 
 {}
 
-### The messages, the days and the open tasks of the draft, and who has it
-GET {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?$select=durationDays,openTasks,DraftMessages&$expand=DraftAdministrativeData&sap-client=100
-Authorization: {{auth}}
-
-### The name
+### @assert in a draft: stored, with a message in DraftMessages
 PATCH {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?sap-client=100
 Authorization: {{auth}}
 X-CSRF-Token: {{token.response.headers.x-csrf-token}}
 Content-Type: application/json
 If-Match: *
 
-{"name":"Made as a draft"}
+{"endDate":"2026-12-01"}
+
+### The messages, the days and the open tasks of the draft, and who has it
+GET {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?$select=durationDays,openTasks,DraftMessages&$expand=DraftAdministrativeData&sap-client=100
+Authorization: {{auth}}
+
+### The name, and a possible end date: the messages are gone
+PATCH {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)?sap-client=100
+Authorization: {{auth}}
+X-CSRF-Token: {{token.response.headers.x-csrf-token}}
+Content-Type: application/json
+If-Match: *
+
+{"name":"Made as a draft","endDate":"2027-01-11"}
 
 ### Now it becomes an active project
 POST {{drafts}}/Projects(projectId='D1',IsActiveEntity=false)/DraftProjects.draftActivate?sap-client=100

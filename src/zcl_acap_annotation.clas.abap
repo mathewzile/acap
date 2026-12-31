@@ -335,6 +335,8 @@ CLASS zcl_acap_annotation IMPLEMENTATION.
         ENDWHILE.
         DATA(from) = tokens[ start ]-offset + 1.
         DATA(raw) = substring( val = source off = from len = tokens[ position - 1 ]-offset - from ).
+        " a comment would hide what follows it once this is one line; // in quotes is text
+        raw = replace( val = raw pcre = `('[^'\n]*')|//[^\n]*` with = `$1` occ = 0 ).
         raw = condense( val = replace( val = raw sub = cl_abap_char_utilities=>newline with = ` ` occ = 0 ) from = `` ).
         APPEND VALUE #( path = path kind = kind-expression text = raw line = line ) TO values.
       WHEN `'`.
@@ -364,7 +366,7 @@ CLASS zcl_acap_annotation IMPLEMENTATION.
       DATA(spelled) = VALUE string_table(
         ( `readonly` ) ( `mandatory` ) ( `title` ) ( `description` ) ( `restrict` ) ( `requires` ) ( `auth` ) ( `upsert` ) ( `hierarchy` )
         ( `numberrange.late` ) ( `numberrange` ) ( `assert.range` ) ( `assert.format` )
-        ( `assert.target` ) ( `assert.unique` ) ( `cds.on.insert` ) ( `cds.on.update` ) ( `cds.search` )
+        ( `assert` ) ( `assert.target` ) ( `assert.unique` ) ( `cds.on.insert` ) ( `cds.on.update` ) ( `cds.search` )
         ( `cds.query.limit` ) ( `cds.odata.valuelist` ) ( `odata.etag` ) ( `odata.singleton` ) ( `Core.Computed` )
         ( `odata.draft.enabled` ) ( `odata.draft.table` ) ( `odata.mediaStream` )
         ( `Core.Immutable` ) ( `Core.Description` ) ( `Core.MediaType` ) ( `Core.ContentDisposition.Filename` ) ( `Core.ContentDisposition.Type` )

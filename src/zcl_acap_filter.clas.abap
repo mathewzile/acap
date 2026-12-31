@@ -54,6 +54,8 @@ CLASS zcl_acap_filter DEFINITION
                 embedded      TYPE abap_bool DEFAULT abap_false
                 " a character that stands for any text in contains( ), as * does in $search
                 wildcard      TYPE string OPTIONAL
+                " an empty text or number is null, see empty_is_null
+                empty_is_null TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(result) TYPE ty_filter
       RAISING   zcx_axp_http_error.
 
@@ -63,6 +65,7 @@ CLASS zcl_acap_filter DEFINITION
       IMPORTING text          TYPE string
                 entity        TYPE zif_acap_model=>ty_entity
                 service       TYPE zif_acap_model=>ty_service OPTIONAL
+                empty_is_null TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(result) TYPE zif_acap_url=>ty_computeds
       RAISING   zcx_axp_http_error.
 
@@ -129,6 +132,11 @@ CLASS zcl_acap_filter DEFINITION
     "! are literals, since there are no host variables
     DATA embedded TYPE abap_bool.
     DATA wildcard TYPE string.
+    "! For @assert: is null also finds what the tables of ACAP hold for null, an empty text and the number 0. An
+    "! empty date or time stamp is null already in the columns that ZCL_ACAP_ASSERT gives
+    DATA empty_is_null TYPE abap_bool.
+    "! The conditions of a case expression are being read
+    DATA in_case TYPE abap_bool.
 
     "! The number of children: a scalar sub-select. filter: Tasks/$count($filter=...), whose tokens come next
     METHODS count_operand
@@ -561,6 +569,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
     filter->computed = computed.
     filter->embedded = embedded.
     filter->wildcard = wildcard.
+    filter->empty_is_null = empty_is_null.
     filter->most_aliases = after-counter + COND i( WHEN wildcard IS INITIAL THEN max_lambdas ELSE 50 ).
     filter->stamps = after-stamps.
     filter->numbers = after-numbers.
@@ -861,6 +870,20 @@ CLASS zcl_acap_filter IMPLEMENTATION.
 
 
   METHOD compare.
+    " in a case expression a literal does not fit every type of date column, the number yyyymmdd does
+    IF ( empty_is_null = abap_true OR in_case = abap_true ) AND category( left ) = `D` AND category( right ) = `D`
+        AND ( left-kind = 'F' OR right-kind = 'F' ).
+      DATA(first) = left.
+      DATA(second) = right.
+      IF first-kind = 'F'.
+        first = VALUE #( BASE first kind = 'E' text = date_number( sql_of( left ) ) ).
+      ENDIF.
+      IF second-kind = 'F'.
+        second = VALUE #( BASE second kind = 'E' text = date_number( sql_of( right ) ) ).
+      ENDIF.
+      result = compare_expression( left = first op = op right = second ).
+      RETURN.
+    ENDIF.
     IF left-kind = 'E' OR right-kind = 'E'.
       result = compare_expression( left = left op = op right = right ).
       RETURN.
@@ -881,17 +904,32 @@ CLASS zcl_acap_filter IMPLEMENTATION.
       DATA(name) = column( subject ).
       DATA(is_null) = |{ name } IS NULL|.
       CASE subject-field-edm.
+        WHEN `Edm.String` OR `Edm.Guid` OR `Edm.Byte` OR `Edm.Int16` OR `Edm.Int32` OR `Edm.Int64` OR `Edm.Decimal` OR `Edm.Double`.
+          IF empty_is_null = abap_true.
+            DATA(nothing) = COND string( WHEN subject-field-edm = `Edm.Guid` THEN |'{ repeat( val = `0` occ = 32 ) }'|
+                                         WHEN subject-field-edm <> `Edm.String` THEN `0`
+                                         WHEN subject-field-type_kind = cl_abap_typedescr=>typekind_num
+                                         THEN |'{ repeat( val = `0` occ = subject-field-length ) }'|
+                                         ELSE `' '` ).
+            is_null = |( { is_null } OR { name } = { nothing } )|.
+          ENDIF.
         WHEN `Edm.Date`.
-          is_null = |( { is_null } OR { name } = '00000000' )|.
+          IF empty_is_null = abap_false.
+            " an empty date is in the year 1 or in none; see above for the literal
+            is_null = COND #( WHEN in_case = abap_true THEN |( { is_null } OR coalesce( extract_year( { name } ), 1 ) <= 1 )|
+                              ELSE |( { is_null } OR { name } = '00000000' )| ).
+          ENDIF.
         WHEN `Edm.DateTimeOffset`.
-          IF lines( stamps ) >= max_stamps.
-            RAISE EXCEPTION bad( |$filter: at most { max_stamps } date and time values are possible| ).
+          IF empty_is_null = abap_false.
+            IF lines( stamps ) >= max_stamps.
+              RAISE EXCEPTION bad( |$filter: at most { max_stamps } date and time values are possible| ).
+            ENDIF.
+            IF embedded = abap_true.
+              RAISE EXCEPTION unsupported( `A date and time cannot be compared with null here` ).
+            ENDIF.
+            APPEND VALUE utclong( ) TO stamps.
+            is_null = |( { is_null } OR { name } = @u{ lines( stamps ) } )|.
           ENDIF.
-          IF embedded = abap_true.
-            RAISE EXCEPTION unsupported( `A date and time cannot be compared with null here` ).
-          ENDIF.
-          APPEND VALUE utclong( ) TO stamps.
-          is_null = |( { is_null } OR { name } = @u{ lines( stamps ) } )|.
       ENDCASE.
       result = wrap_via( left = subject condition = COND string( WHEN op = `=` THEN is_null ELSE |NOT ( { is_null } )| ) ).
       " a property of an entity that is not there is null too
@@ -931,7 +969,8 @@ CLASS zcl_acap_filter IMPLEMENTATION.
                         right = left ).
       RETURN.
     ENDIF.
-    IF left-kind = 'F' AND right-kind = 'F' AND left-field-edm <> right-field-edm.
+    IF left-kind = 'F' AND right-kind = 'F' AND left-field-edm <> right-field-edm
+        AND NOT ( category( left ) CA `IP` AND category( right ) CA `IP` ).
       RAISE EXCEPTION zcx_axp_http_error=>bad_request(
         message = |$filter: { left-field-prop } and { right-field-prop } have different types| ).
     ENDIF.
@@ -1086,7 +1125,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
       ELSE -1 ).
     IF wanted < 0.
       " known gap: time, fractionalseconds, totalseconds, totaloffsetminutes and case are not built;
-      " ES6 rejects LIKE_REGEXPR (matchesPattern) in dynamic SQL
+      " LIKE_REGEXPR (matchesPattern) is rejected in dynamic SQL
       RAISE EXCEPTION unsupported( |Function { name } is not implemented| ).
     ENDIF.
     IF lines( args ) <> wanted OR ( name = `cast` AND type_name IS INITIAL ).
@@ -1215,7 +1254,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
           RAISE EXCEPTION bad( |{ name } needs a number| ).
         ENDIF.
         result-field-edm = COND #( WHEN kind = `F` THEN `Edm.Double` ELSE `Edm.Decimal` ).
-        " ES6 rejects ROUND in dynamic SQL, and a cast cuts off: halves away from zero, as OData does
+        " ROUND is rejected in dynamic SQL, and a cast cuts off: halves away from zero, as OData does
         DATA(number) = sql_of( first ).
         IF kind = `F`.
           " floor and ceil take no floating point number; beyond 17 digits the request fails
@@ -1380,7 +1419,10 @@ CLASS zcl_acap_filter IMPLEMENTATION.
         next( ).
         APPEND `` TO conditions.
       ELSE.
+        DATA(inside) = in_case.
+        in_case = abap_true.
         APPEND or_expr( 1 ) TO conditions.
+        in_case = inside.
       ENDIF.
       expect( ':' ).
       APPEND operand( ) TO values.
@@ -1604,6 +1646,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
     ENDIF.
     DATA(parser) = NEW zcl_acap_filter( entity = entity service = service ).
     parser->embedded = abap_true.
+    parser->empty_is_null = empty_is_null.
     parser->tokenize( text ).
     DO.
       IF lines( result ) >= 10.
@@ -1656,7 +1699,7 @@ CLASS zcl_acap_filter IMPLEMENTATION.
           RAISE EXCEPTION parser->unsupported( `This expression is not implemented in $compute` ).
         ENDIF.
         item-sql = parser->sql_of( value ).
-        " date( ) gives the number yyyymmdd. ES6 casts no number to a date: count from a fixed day instead
+        " date( ) gives the number yyyymmdd. A number cannot be cast to a date: count from a fixed day instead
         IF item-edm = `Edm.Date` AND value-kind = 'E'.
           item-sql = |add_days( add_months( cast( '20000101' as dats ), ( div( { item-sql }, 10000 ) - 2000 ) * 12 |
                   && |+ div( mod( { item-sql }, 10000 ), 100 ) - 1 ), mod( { item-sql }, 100 ) - 1 )|.
@@ -1846,6 +1889,10 @@ CLASS zcl_acap_filter IMPLEMENTATION.
         IF embedded = abap_true.
           DELETE stamps INDEX lines( stamps ).
           result = cl_abap_dyn_prg=>quote( stamp ).
+          IF in_case = abap_true OR empty_is_null = abap_true.
+            " compared with an expression, the literal has to bring its type; CONV above let digits and signs through only
+            result = |utclong`{ replace( val = replace( val = stamp sub = ` ` with = `T` ) sub = `.` with = `,` ) }`|.
+          ENDIF.
           RETURN.
         ENDIF.
         result = |@u{ lines( stamps ) }|.

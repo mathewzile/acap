@@ -105,6 +105,17 @@ CLASS zcl_acap_write DEFINITION
                 current    TYPE REF TO data OPTIONAL
       RAISING   zcx_axp_http_error.
 
+    "! 400 when an @assert of a row that was written fails: for the end of the request, when everything is stored.
+    "! of_list: the request goes to a collection, so that a message names the entity it is about
+    METHODS check_asserts
+      IMPORTING of_list TYPE abap_bool DEFAULT abap_false
+      RAISING   zcx_axp_http_error.
+
+    "! The same without the error
+    METHODS failed_asserts
+      RETURNING VALUE(result) TYPE zcl_acap_assert=>ty_findings
+      RAISING   zcx_axp_http_error.
+
     "! The keys of the first row in key order (the row of a singleton); empty if there is none
     METHODS first_keys
       IMPORTING entity        TYPE zif_acap_model=>ty_entity
@@ -178,6 +189,28 @@ CLASS zcl_acap_write DEFINITION
     DATA owners TYPE HASHED TABLE OF ty_owner WITH UNIQUE KEY name.
     "! the locks this write holds already
     DATA held TYPE SORTED TABLE OF string WITH UNIQUE KEY table_line.
+
+    TYPES:
+      "! The rows of an entity with @assert that were written. where: the condition on all key fields but the last;
+      "! last: the values of the last one, as SQL literals
+      BEGIN OF ty_written,
+        entity TYPE string,
+        where  TYPE string,
+        last   TYPE SORTED TABLE OF string WITH UNIQUE KEY table_line,
+      END OF ty_written.
+    DATA written TYPE SORTED TABLE OF ty_written WITH UNIQUE KEY entity where.
+    "! The entity the request goes to, with its key: Projects('P1')
+    DATA origin TYPE string.
+
+    METHODS note_written
+      IMPORTING entity TYPE zif_acap_model=>ty_entity
+                keys   TYPE zif_acap_url=>ty_keys
+      RAISING   zcx_axp_http_error.
+    "! Tasks(projectId='P1',taskNo='1')/effort, seen from the origin
+    METHODS target_of
+      IMPORTING finding       TYPE zcl_acap_assert=>ty_finding
+                of_list       TYPE abap_bool
+      RETURNING VALUE(result) TYPE string.
 
     TYPES:
       "! A link field that a reference to an entity sets; no value: the field is emptied
@@ -416,6 +449,110 @@ CLASS zcl_acap_write IMPLEMENTATION.
     me->access = COND #( WHEN access IS BOUND THEN access ELSE NEW zcl_acap_access( ) ).
     me->messages = COND #( WHEN messages IS BOUND THEN messages ELSE NEW zcl_acap_messages( ) ).
     me->numbers = COND #( WHEN numbers IS BOUND THEN numbers ELSE NEW zcl_acap_numbers( ) ).
+  ENDMETHOD.
+
+
+  METHOD note_written.
+    IF entity-asserts IS INITIAL.
+      RETURN.
+    ENDIF.
+    DATA(first) = VALUE zif_acap_url=>ty_keys( FOR name IN entity-keys TO lines( entity-keys ) - 1 ( keys[ field = name ] ) ).
+    DATA(where) = zcl_acap_query=>where_key( entity = entity keys = first ).
+    READ TABLE written ASSIGNING FIELD-SYMBOL(<group>) WITH TABLE KEY entity = entity-name where = where.
+    IF sy-subrc <> 0.
+      INSERT VALUE #( entity = entity-name where = where ) INTO TABLE written ASSIGNING <group>.
+    ENDIF.
+    DATA(last) = entity-keys[ lines( entity-keys ) ].
+    INSERT zcl_acap_query=>sql_literal( field = entity-fields[ name = last ] key = keys[ field = last ] ) INTO TABLE <group>-last.
+  ENDMETHOD.
+
+
+  METHOD failed_asserts.
+    " as many rows as one statement takes; most requests need one for each entity
+    CONSTANTS block TYPE i VALUE 500.
+    LOOP AT written INTO DATA(group) GROUP BY ( entity = group-entity ) INTO DATA(name).
+      DATA(entity) = entity_of( name-entity ).
+      DATA(last) = entity-keys[ lines( entity-keys ) ].
+      DATA(conditions) = VALUE string_table( ).
+      DATA(count) = 0.
+      LOOP AT GROUP name INTO DATA(member).
+        DATA(values) = VALUE string_table( ).
+        LOOP AT member-last INTO DATA(value).
+          DATA(is_last) = xsdbool( sy-tabix = lines( member-last ) ).
+          APPEND value TO values.
+          count = count + 1.
+          IF count < block AND is_last = abap_false.
+            CONTINUE.
+          ENDIF.
+          APPEND |( { COND string( WHEN member-where IS NOT INITIAL THEN |{ member-where } AND | ) }|
+              && |{ last } IN ( { concat_lines_of( table = values sep = `, ` ) } ) )| TO conditions.
+          CLEAR values.
+          IF count >= block.
+            APPEND LINES OF zcl_acap_assert=>failures( service = service entity = entity
+                                                   where   = concat_lines_of( table = conditions sep = ` OR ` ) ) TO result.
+            CLEAR: conditions, count.
+          ENDIF.
+        ENDLOOP.
+      ENDLOOP.
+      IF conditions IS NOT INITIAL.
+        APPEND LINES OF zcl_acap_assert=>failures( service = service entity = entity
+                                               where   = concat_lines_of( table = conditions sep = ` OR ` ) ) TO result.
+      ENDIF.
+    ENDLOOP.
+    CLEAR written.
+  ENDMETHOD.
+
+
+  METHOD check_asserts.
+    DATA(findings) = failed_asserts( ).
+    IF findings IS INITIAL.
+      RETURN.
+    ENDIF.
+    DATA(details) = VALUE zcx_axp_http_error=>ty_details( FOR finding IN findings
+      ( code = zcl_acap_assert=>code message = finding-message target = target_of( finding = finding of_list = of_list ) ) ).
+    IF lines( details ) = 1.
+      RAISE EXCEPTION NEW zcx_axp_http_error( status  = 400
+                                             code    = details[ 1 ]-code
+                                             message = details[ 1 ]-message
+                                             target  = details[ 1 ]-target ).
+    ENDIF.
+    RAISE EXCEPTION NEW zcx_axp_http_error( status  = 400
+                                           code    = zcl_acap_assert=>code
+                                           message = |{ lines( details ) } errors|
+                                           details = details ).
+  ENDMETHOD.
+
+
+  METHOD target_of.
+    DATA(entity) = service-entities[ name = finding-entity ].
+    DATA(row) = finding-row.
+    DATA(absolute) = entity-name && zcl_acap_query=>key_text( entity = entity keys = keys_of( entity = entity row = row ) ) && `/` && finding-target.
+    result = finding-target.
+    IF of_list = abap_true.
+      result = absolute.
+      RETURN.
+    ENDIF.
+    " up the compositions to where the request started
+    DO 5 TIMES.
+      DATA(keys) = zcl_acap_query=>key_text( entity = entity keys = keys_of( entity = entity row = row ) ).
+      IF entity-name && keys = origin.
+        RETURN.
+      ENDIF.
+      DATA(above) = owner_of( entity-name ).
+      IF above-owner IS INITIAL.
+        EXIT.
+      ENDIF.
+      result = |{ above-composition-name }{ COND string( WHEN above-composition-many = abap_true THEN keys ) }/{ result }|.
+      entity = service-entities[ name = above-owner ].
+      DATA(parent_row) = new_row( entity ).
+      LOOP AT above-composition-links INTO DATA(link).
+        ASSIGN COMPONENT link-child_field OF STRUCTURE row->* TO FIELD-SYMBOL(<child>).
+        ASSIGN COMPONENT link-parent_field OF STRUCTURE parent_row->* TO FIELD-SYMBOL(<parent>).
+        <parent> = <child>.
+      ENDLOOP.
+      row = parent_row.
+    ENDDO.
+    result = absolute.
   ENDMETHOD.
 
 
@@ -1358,6 +1495,7 @@ CLASS zcl_acap_write IMPLEMENTATION.
       ENDIF.
       zcl_acap_client=>touched( ).
     ENDIF.
+    note_written( entity = entity keys = keys_of( entity = entity row = row ) ).
     " the new row has to be one the user may create: a 403 rolls the request back
     IF entity-restrictions IS NOT INITIAL.
       access->check_row( entity = entity service = service event = `CREATE` activity = zcl_acap_access=>activity-create
@@ -1531,8 +1669,14 @@ CLASS zcl_acap_write IMPLEMENTATION.
       RAISE EXCEPTION zcx_axp_http_error=>method_not_allowed( message = |{ entity-name } cannot be created| ).
     ENDIF.
     result-row = insert_entity( entity = entity body = body composition = composition parent = parent parent_row = parent_row ).
+    IF origin IS INITIAL.
+      origin = entity-name && zcl_acap_query=>key_text( entity = entity keys = keys_of( entity = entity row = result-row ) ).
+    ENDIF.
     result-status = 201.
     result-keys = keys_of( entity = entity row = result-row ).
+    IF origin IS INITIAL.
+      origin = entity-name && zcl_acap_query=>key_text( entity = entity keys = result-keys ).
+    ENDIF.
     IF entity-etag IS NOT INITIAL.
       result-etag = zcl_acap_json=>etag( fields = entity-fields etag_field = entity-etag data = result-row->* ).
     ENDIF.
@@ -1559,6 +1703,9 @@ CLASS zcl_acap_write IMPLEMENTATION.
       RAISE EXCEPTION zcx_axp_http_error=>method_not_allowed( message = |{ entity-name } cannot be changed| ).
     ENDIF.
     " a restricted row of the user is read and checked by one statement; only otherwise is it looked up again
+    IF origin IS INITIAL.
+      origin = entity-name && zcl_acap_query=>key_text( entity = entity keys = keys ).
+    ENDIF.
     DATA(streams) = needs_streams( entity = entity body = body replace = replace ).
     DATA(stale) = abap_false.
     IF needs_lock( entity = entity event = zif_acap_handler=>event-update streams = streams ) = abap_true.
@@ -1719,6 +1866,7 @@ CLASS zcl_acap_write IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
+    note_written( entity = entity keys = keys_of( entity = entity row = new ) ).
     replace_children( entity = entity body = body row = new replace = replace parts = parts ).
     IF deltas IS NOT INITIAL.
       DATA(changes) = NEW zcl_acap_delta( service = service writer = me ).

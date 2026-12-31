@@ -16,6 +16,25 @@ CLASS zcl_acap_model DEFINITION
       IMPORTING name          TYPE string
       RETURNING VALUE(result) TYPE string.
 
+    "! The entity as an expression of the declaration sees it: the columns of the table, and zp1, zp2, ... for fields
+    "! of other entities, whose tables are joined to the view. aliases: the column behind each of these words
+    CLASS-METHODS expression_source
+      IMPORTING service       TYPE zif_acap_model=>ty_service
+                entity        TYPE zif_acap_model=>ty_entity
+                uses          TYPE string_table
+                where         TYPE string
+                line          TYPE i
+      EXPORTING aliases       TYPE zif_acap_model=>ty_renames
+      CHANGING  view          TYPE zif_acap_model=>ty_view
+      RETURNING VALUE(result) TYPE zif_acap_model=>ty_entity
+      RAISING   zcx_acap_declaration.
+
+    "! The SQL of such an expression with the columns in place of the words
+    CLASS-METHODS with_aliases
+      IMPORTING sql           TYPE string
+                aliases       TYPE zif_acap_model=>ty_renames
+      RETURNING VALUE(result) TYPE string.
+
   PRIVATE SECTION.
     TYPES:
       "! A field name with capitals; other: a second way it is written, which is an error
@@ -149,23 +168,6 @@ CLASS zcl_acap_model DEFINITION
                 text_column TYPE string
       CHANGING  view    TYPE zif_acap_model=>ty_view
       RAISING   zcx_acap_declaration.
-    "! The OData type of a declared type name (String, Integer, ...); empty if it is none
-    "! The entity as an expression of its projection sees it: the columns of the table, and zp1, zp2, ... for fields
-    "! of other entities, whose tables are joined to the view. aliases: the column behind each of these words
-    CLASS-METHODS expression_source
-      IMPORTING service       TYPE zif_acap_model=>ty_service
-                entity        TYPE zif_acap_model=>ty_entity
-                uses          TYPE string_table
-                where         TYPE string
-                line          TYPE i
-      EXPORTING aliases       TYPE zif_acap_model=>ty_renames
-      CHANGING  view          TYPE zif_acap_model=>ty_view
-      RETURNING VALUE(result) TYPE zif_acap_model=>ty_entity
-      RAISING   zcx_acap_declaration.
-    CLASS-METHODS with_aliases
-      IMPORTING sql           TYPE string
-                aliases       TYPE zif_acap_model=>ty_renames
-      RETURNING VALUE(result) TYPE string.
     "! A calculated field: its type and its columns in the view
     CLASS-METHODS calculate
       IMPORTING service TYPE zif_acap_model=>ty_service
@@ -175,6 +177,7 @@ CLASS zcl_acap_model DEFINITION
                 view    TYPE zif_acap_model=>ty_view
                 columns TYPE zif_acap_model=>ty_view_columns
       RAISING   zcx_acap_declaration.
+    "! The OData type of a declared type name (String, Integer, ...); empty if it is none
     CLASS-METHODS primitive
       IMPORTING type          TYPE string
       RETURNING VALUE(result) TYPE string.
@@ -1098,6 +1101,13 @@ CLASS zcl_acap_model IMPLEMENTATION.
         fail( message = |entity { decl-name }: @odata.mediaStream names a field with @Core.MediaType, not { decl-media_stream }| line = decl-line ).
       ENDIF.
       entity-media_stream = decl-media_stream.
+      LOOP AT decl-asserts INTO DATA(assert).
+        IF line_exists( entity-streams[ name = assert-field ] ).
+          fail( message = |entity { decl-name }: a stream takes no @assert; write it at another field| line = assert-line ).
+        ENDIF.
+        check_fields( names = VALUE #( ( assert-field ) ) fields = entity-fields entity = decl-name what = `@assert` line = assert-line ).
+      ENDLOOP.
+      entity-asserts = decl-asserts.
       INSERT entity INTO TABLE result-entities.
     ENDLOOP.
     mark_multiplied( CHANGING service = result ).
@@ -1105,6 +1115,7 @@ CLASS zcl_acap_model IMPLEMENTATION.
     check_associations( result ).
     resolve_hierarchies( EXPORTING declaration = declaration reader = reader CHANGING service = result ).
     resolve_views( EXPORTING declaration = declaration CHANGING service = result ).
+    zcl_acap_assert=>check( result ).
     LOOP AT result-entities INTO DATA(searching) WHERE search_paths IS NOT INITIAL.
       LOOP AT searching-search_paths INTO DATA(search_path).
         IF zcl_acap_search=>condition_over( entity = searching service = result path = search_path ) IS INITIAL.
@@ -1254,6 +1265,7 @@ CLASS zcl_acap_model IMPLEMENTATION.
       ( LINES OF decl-required ) ( LINES OF decl-immutable ) ( LINES OF decl-localized )
       ( LINES OF VALUE string_table( FOR range IN decl-ranges ( range-field ) ) )
       ( LINES OF VALUE string_table( FOR format IN decl-formats ( format-field ) ) )
+      ( LINES OF VALUE string_table( FOR assert IN decl-asserts ( assert-field ) ) )
       ( LINES OF VALUE string_table( FOR enum IN decl-enums ( enum-field ) ) )
       ( LINES OF VALUE string_table( FOR rename IN decl-renames ( rename-field ) ) ) ).
     LOOP AT decl-streams INTO DATA(stream).

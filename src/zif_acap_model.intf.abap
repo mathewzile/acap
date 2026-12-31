@@ -296,6 +296,28 @@ INTERFACE zif_acap_model
     END OF ty_unique,
     ty_uniques TYPE STANDARD TABLE OF ty_unique WITH EMPTY KEY,
 
+    "! exists Tasks[effort > 100] in an @assert: name is the word that stands for it in the expression (zx1), path the
+    "! association or composition, text the condition as ZCL_ACAP_CQL made it (empty for none), uses the paths in it
+    BEGIN OF ty_existence,
+      name TYPE string,
+      path TYPE string,
+      text TYPE string,
+      uses TYPE string_table,
+    END OF ty_existence,
+    ty_existences TYPE STANDARD TABLE OF ty_existence WITH EMPTY KEY,
+
+    "! @assert: (case when ... then 'message' end). text and uses as for a calculated field; existences: also those
+    "! inside others; fields: the fields of the entity that the expression names, in small letters
+    BEGIN OF ty_assert,
+      field      TYPE string,
+      text       TYPE string,
+      uses       TYPE string_table,
+      existences TYPE ty_existences,
+      fields     TYPE string_table,
+      line       TYPE i,
+    END OF ty_assert,
+    ty_asserts TYPE STANDARD TABLE OF ty_assert WITH EMPTY KEY,
+
     "! What the declaration text says, before the fields are known
     BEGIN OF ty_decl_entity,
       annotations      TYPE ty_annotations,
@@ -313,6 +335,7 @@ INTERFACE zif_acap_model
       ranges       TYPE ty_ranges,
       formats      TYPE ty_formats,
       check_texts  TYPE ty_check_texts,
+      asserts      TYPE ty_asserts,
       uniques      TYPE ty_uniques,
       value_lists  TYPE ty_value_lists,
       "! Fields whose value list is short and fixed
@@ -548,6 +571,8 @@ INTERFACE zif_acap_model
       required     TYPE string_table,
       immutable    TYPE string_table,
       uniques      TYPE ty_uniques,
+      "! Checked when the request has written its rows (ZCL_ACAP_ASSERT)
+      asserts      TYPE ty_asserts,
       "! Navigation properties, or properties behind them, that $search looks at too: Customer, Items/product
       search_paths TYPE string_table,
       "! Without a searchable field $search looks at every text except these

@@ -397,6 +397,7 @@ CLASS zcl_acap_service IMPLEMENTATION.
                                                                       composition = composition
                                                                       parent      = parent_entity
                                                                       parent_row  = owner_row ).
+        bulk->check_asserts( of_list = abap_true ).
         IF notes->header_value( ) IS NOT INITIAL.
           APPEND VALUE #( name = `sap-messages` value = notes->header_value( ) ) TO result-headers.
         ENDIF.
@@ -513,6 +514,7 @@ CLASS zcl_acap_service IMPLEMENTATION.
                                                             raw = raw data = bytes )
                                 replace    = abap_false
                                 conditions = conditions ).
+      writer->check_asserts( ).
       IF is_draft = abap_true.
         draft->verify( uuid = draft_uuid entity = shown_entity row = outcome-row names = sent ).
       ENDIF.
@@ -583,6 +585,7 @@ CLASS zcl_acap_service IMPLEMENTATION.
                                   replace    = xsdbool( method = `PUT` )
                                   conditions = conditions ).
     ENDCASE.
+    writer->check_asserts( ).
     IF is_draft = abap_true.
       draft->verify( uuid = draft_uuid entity = shown_entity row = outcome-row names = sent ).
     ENDIF.
