@@ -78,6 +78,8 @@ Rules: ABAP for Cloud Development only, released APIs only, ABAP Unit for core c
 | `ZR_ACAPTest*` | Unit test table entities `ZR_ACAPTest*` (`Code`, `CodeText`, `Detail`, `Item`, `Memo`, `Note`, `Order`, `Tag`, `Tree`, `Types`); DDIC draft tables `ZACAP_TST_*_D` |
 
 ## 4. Request flow
+How the HTTP service, services and handlers are linked: diagram in the [README](../README.md#how-it-fits-together).
+
 `execute`: read the log switch (one SELECT; off by default) → `run_call`: version headers → path `$metadata` or service document → `parse_path` → operation, write, or read → `zcl_acap_read` (access check, query options, paging, serialise). It uses `zcl_acap_query` (the SELECTs, conditions, ORDER BY), `zcl_acap_search` (`$search`), `zcl_acap_expand` (`$expand`) and `zcl_acap_fragments` (virtual properties, texts, `$compute` values). Writes: `before` handlers, ABAP SQL, `after`, `sap-messages`, re-read for the response. Errors are `zcx_axp_http_error` (status, code, message, target, details).
 
 ## 5. Findings that shape the code
